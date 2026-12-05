@@ -1,5 +1,11 @@
 # Troubleshooting — Qwen4-35B-A3B on Strata, 2× V100 (AC922)
 
+> 中文速览：以下 12 条全部是 2026-12-05 生产部署中**真实命中并已修复**的坑。
+> 最关键的三条：① 多并发慢 = per-slot 固定状态挤死 expert cache（§1，修：降 per-slot
+> 上下文到 ≤512K）；② "突然变慢 6 倍" = 别的进程偷显存（§2，修：独占同 socket 卡对 +
+> `--vram-reserve-mib`）；③ `pkill -f` 杀掉自己的 SSH 会话（§3，修：按 pid 杀或 bracket）。
+> 上游要跟踪的 issue 在 §12。
+
 Everything here was hit and fixed in production on 2026-12-05.
 
 ## 1. Decode collapsed but "single stream is fine"

@@ -1,5 +1,11 @@
 # Benchmarks — Qwen4-35B-A3B (UD-Q4_K_M) on 2× V100-16GB, Strata v0.2.27
 
+> 中文速览：以下全部数字取自**引擎日志**（`done: N tokens in T s (X tok/s)`），是最权威口径。
+> 核心结果：单流 150.1 tok/s（98% 驻留）；200K 级 prefill 3,802 tok/s；
+> 4 路并发 @512K/slot 满载聚合 98.0 tok/s（每流 24.5，定案配置）；
+> 4×1M 崩到 5.1 tok/s（expert cache 被 per-slot 固定状态挤死，见 §3/§5）。
+> 官方 3×V100 对照数据在 §4。复现方法在 §6。
+
 All numbers are from the **engine log** (`done: N tokens in T s (X tok/s)`), the
 authoritative measurement; client-side wall time is higher by network + queueing.
 Hardware: IBM POWER9 AC922, GPUs 4+5 (same-socket NVLink2 pair), CUDA 12.4,
