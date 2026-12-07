@@ -13,6 +13,10 @@ OpenAI + Anthropic 双协议对外服务。
 实测：**单流 decode 150 tok/s**（expert 驻留 98%）、**prefill 3,800 tok/s**、
 **4 路并发 × 512K 上下文**，满载聚合 98 tok/s。2026-12-05 部署上线。
 
+> 📜 **2026-12-05 ~ 12-07 三天探索全记录见 [EXPLORATION-LOG.md](EXPLORATION-LOG.md)**：
+> 选型（fork vs 官方）、并发甜点、视觉上线、NUMA 提速 +65%、AtomicChat 转换与
+> 精度对齐、上游 0.1.75.1 跟踪、性能演进总表与待办。
+
 ---
 
 ## 1. 实测性能（引擎日志口径，权威数字）
@@ -170,6 +174,7 @@ curl -s http://<host>:8081/props    # total_slots: 4, n_ctx: 524288
 
 ```
 README.md                      本文件（中文为主）
+EXPLORATION-LOG.md             12-05~12-07 探索纪要（选型/调优/视觉/NUMA/扩展/上游跟踪）
 config/qwen4-35b-a3b.json      生产 serve config（AC922 路径，原文件）
 scripts/build.sh               引擎构建（v0.2.27, q4_lite, sm_70）
 scripts/convert-model.sh       GGUF → trunk40 → pack → MTP → profile 流水线
@@ -180,7 +185,7 @@ TROUBLESHOOTING.md             故障模式、日志特征、修法
 
 ## 9. 出处 / Provenance
 
-- 2026-12-05 由 OpenClaw（大敢蟹）为梁辉书部署于 `192.168.8.201`（IBM POWER9 AC922）
+- 2026-12-05 由 OpenClaw（大敢蟹）为梁辉书部署于 `192.168.8.201`（IBM POWER9 AC922）；2026-12-07 归整三天探索纪要（EXPLORATION-LOG.md）
 - 引擎：Strata v0.2.27 clone，自报 `strata 0.1.74.2`
 - 模型：unsloth `UD-Q4_K_M`；官方 3×V100 参照：Strata `docs/QWEN4_35B.md`
 - 完整会话记录：作者 Obsidian 库 `排查记录/2026-12-05-Strata-AC922对比与Qwen4-35B部署.md`

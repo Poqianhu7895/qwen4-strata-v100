@@ -115,3 +115,52 @@ curl -s localhost:8081/props    # total_slots, n_ctx
   its setup; merge would raise our multi-user numbers directly)
 - **#6301** — `--batch 4 --batch-mtp` VRAM compaction / multiplicity-aware PCIe
   fetch (5-part patch series, for CPU-pool-heavy boxes)
+
+## 13. 12-06/12-07 追加坑（视觉、并发、NUMA、模型转换）
+
+> 中文速览：① 2 卡塞 4×512K slot 是最坏档（改 4 卡或降 per-slot ctx）；
+> ② 4 路 × 200K 大 prompt 并发会死锁引擎（100K 是 4 卡安全上限）；
+> ③ conversation cache 默认 ~87G 堆在模型盘所在 node，node 内存满了吞吐腰斩；
+> ④ strata-vision 的 mmproj 别拿 27B 那个同名文件混用；
+> ⑤ 第三方 GGUF 转 pack：PLE/hc 投影是 Q8_0 时必须 `iq_pack.py --compat-bf16`；
+> ⑥ 官方 `.strata` 包 manifest 段可能全零，旧引擎（0.1.74.2）会拒载；
+> ⑦ ssh 里起常驻服务必须 `setsid ... </dev/null`，否则被 SIGHUP 带走。
+
+- **2-card pool is the worst case for 4×512K slots.** If throughput collapses to
+  20–50 tok/s on 2 cards with `--parallel 4 --max-context 524288`, the per-slot
+  fixed state is squeezing the expert cache (same mechanism as §1). Fix: move to
+  a 4-card pool (`gpu: [2,3,4,5]`, 48G) or drop per-slot context. Measured:
+  2-card unpinned 98.7–107.3 → 4-card pinned node8 132.6–135.8 tok/s.
+- **4-way × 200K concurrent big prompts deadlocks the engine** (GPU 0%, futex_wait,
+  log silent for minutes; only a full process restart recovers). 100K is the
+  measured safe ceiling for 4-card concurrent large prompts; single big prompts
+  (50K+) are fine. Prefill aggregate saturates at ~5,400 tok/s from C6 up.
+- **Conversation cache floods the model-disk NUMA node.** strata allocates a
+  conversation cache (~87G default) plus ~65G host RSS on the node where the model
+  NVMe lives (page cache lands there too). When that node's free memory drops to
+  ~1.5G, throughput halves regardless of which GPU island you run on. Fixes:
+  `--conversation-cache-mib 32768`, or `sync; echo 3 > /proc/sys/vm/drop_caches`
+  (temporary), or move the service to the idle node. `membind` cannot migrate
+  already-allocated memory.
+- **numactl gains depend on node CPU headroom, not disk locality.** Pinning to the
+  GPU's node helped +65% on the idle node (43.3 → 71.3 tok/s) but *hurt* -32% on
+  the busy node. Pick the node whose CPUs are least contested. See
+  EXPLORATION-LOG.md §6 for the full matrix and the deployment checklist.
+- **Vision mmproj mix-up:** `mmproj-F16.gguf` exists for both Qwen4-35B-A3B (899 MB,
+  qwen3vl_merger tower) and the 27B model (927 MB). Using the 27B file breaks Qwen4
+  vision. strata-vision must be the 0.2.25+ own-tower build (0.1.59-era binaries die
+  on the qwen4 tokenizer).
+- **Third-party GGUF → pack:** if the source's PLE/hc projections are Q8_0, strata
+  rejects the pack unless converted with `iq_pack.py --compat-bf16`. Also verify the
+  expert count — some upstream repos publish trunk-only weights, leaving ~1.5K
+  experts missing from the pack.
+- **Official `.strata` packages with an all-zero manifest section** (observed on
+  `Balanced.strata`, SHA256-verified against official sums) are rejected by engine
+  0.1.74.2 (`Section 0 manifest is not valid ZSTD`). The reader has no empty-manifest
+  fallback. Use the pack-directory format, or a newer engine with the fallback.
+- **Long-running servers over SSH:** always `setsid numactl ... nohup python3 -m
+  serve.server ... </dev/null &`. Plain `nohup ... &` dies with SIGHUP when the ssh
+  channel closes; without `</dev/null` the ssh session itself can hang.
+- **`pkill -f` suicide applies to every pattern you type**, including config names
+  (`pkill -f "pack-atomicchat-q4km"` killed the ssh session, exit 255). Use bracket
+  syntax or exact PIDs (`ss -ltnp | grep :8081`).
