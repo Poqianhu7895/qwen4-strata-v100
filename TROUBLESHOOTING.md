@@ -122,9 +122,8 @@ curl -s localhost:8081/props    # total_slots, n_ctx
 > ② 4 路 × 200K 大 prompt 并发会死锁引擎（100K 是 4 卡安全上限）；
 > ③ conversation cache 默认 ~87G 堆在模型盘所在 node，node 内存满了吞吐腰斩；
 > ④ strata-vision 的 mmproj 别拿 27B 那个同名文件混用；
-> ⑤ 第三方 GGUF 转 pack：PLE/hc 投影是 Q8_0 时必须 `iq_pack.py --compat-bf16`；
-> ⑥ 官方 `.strata` 包 manifest 段可能全零，旧引擎（0.1.74.2）会拒载；
-> ⑦ ssh 里起常驻服务必须 `setsid ... </dev/null`，否则被 SIGHUP 带走。
+> ⑤ 官方 `.strata` 包 manifest 段可能全零，旧引擎（0.1.74.2）会拒载；
+> ⑥ ssh 里起常驻服务必须 `setsid ... </dev/null`，否则被 SIGHUP 带走。
 
 - **2-card pool is the worst case for 4×512K slots.** If throughput collapses to
   20–50 tok/s on 2 cards with `--parallel 4 --max-context 524288`, the per-slot
@@ -150,10 +149,6 @@ curl -s localhost:8081/props    # total_slots, n_ctx
   qwen3vl_merger tower) and the 27B model (927 MB). Using the 27B file breaks Qwen4
   vision. strata-vision must be the 0.2.25+ own-tower build (0.1.59-era binaries die
   on the qwen4 tokenizer).
-- **Third-party GGUF → pack:** if the source's PLE/hc projections are Q8_0, strata
-  rejects the pack unless converted with `iq_pack.py --compat-bf16`. Also verify the
-  expert count — some upstream repos publish trunk-only weights, leaving ~1.5K
-  experts missing from the pack.
 - **Official `.strata` packages with an all-zero manifest section** (observed on
   `Balanced.strata`, SHA256-verified against official sums) are rejected by engine
   0.1.74.2 (`Section 0 manifest is not valid ZSTD`). The reader has no empty-manifest

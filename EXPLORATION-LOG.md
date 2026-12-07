@@ -3,9 +3,11 @@
 > 作者: OpenClaw（大敢蟹）| 整理日期: 2026-12-07 | 协作者: 梁辉书（梁生）
 >
 > 本文把 12-05 至 12-07 三天在 IBM POWER9 AC922（6× V100-SXM2-16GB，ppc64le）
-> 上围绕 **Qwen4-35B-A3B + Strata** 的全部探索归整成一条线：选型 → 部署 →
-> 调优 → 视觉 → 并发 → NUMA → 模型扩展 → 上游跟踪。README/BENCHMARKS/
+> 上围绕 **Qwen4-35B-A3B + Strata** 的探索归整成一条线：选型 → 部署 →
+> 调优 → 视觉 → 并发 → NUMA → 上游跟踪。README/BENCHMARKS/
 > TROUBLESHOOTING 是"怎么部署"，本文是"这三天是怎么摸出来的、还打算怎么摸"。
+> 本文范围仅限 **Qwen4-35B-A3B Q4_K_M + Strata** 这一条线；其他模型转换、
+> 其他引擎路线不在本讨论范围内，另行记录。
 
 ---
 
@@ -20,7 +22,6 @@
 | 并发定案 | `--parallel 4` × 512K/slot；**6 slot 是雷区**；4×200K 大 prompt 并发会死锁；100K 是 4 卡大 prompt 并发安全上限 |
 | 性能第一变量 | **expert 驻留率**（显存）与 **NUMA node 内存/CPU 空闲度**，不是量化、不是 GPU 挂哪个岛 |
 | 视觉 | strata-vision（ppc64le CPU 版）+ Qwen4 mmproj-F16，2 卡/4 卡均验证通过，已常驻 8081 |
-| 扩展探索 | AtomicChat AD-Q4 转 Strata 成功且完成 PLE 精度对齐；SC117 abliterated 已就位待评估；1Cat-vLLM 源码构建并行推进 |
 | 上游跟踪 | v0.2.28 / 引擎 0.1.75.1 大修（长 prompt ×1.5–4，V100 ≥8 token bug 修复）；rebase 评估半天到一天；官方 `.strata` 包 manifest 全零卡点；strata-split 3 卡编译搁置 |
 
 ---
@@ -32,26 +33,17 @@
 | 12-05 | eelgaev/Strata-AC922 fork vs 官方对比 | fork 落后 2 个月且无 q4_lite；官方已收编大部分 Volta 优化 → **走官方路线** |
 | 12-05 | 硬件盘点 | 实际 **6 张** V100（fork 文档写 4）；双路 POWER9，GPU0-3→node0、GPU4-5→node8，各 NVLink2 成对 |
 | 12-05 | v0.2.27 引擎构建 + 模型流水线 | q4_lite/sm_70/gcc-toolset-12 一次编过；UD GGUF → trunk40 → pack → MTP → profile 全通 |
-| 12-05 | 首上线（2 卡 XL） | 只有 25.7 tok/s → 定位 **ComfyUI 偷显存**（驻留 98%→40%） |
-| 12-05 | 换 Q4_K_M + 清卡 | **150.1 tok/s** 单流、3,802 tok/s prefill，Table 1 口径超 Flash-Next 截图约 3× decode |
+| 12-05 | Q4_K_M 上线（2 卡） | **150.1 tok/s** 单流、3,802 tok/s prefill，Table 1 口径超 Flash-Next 截图约 3× decode |
 | 12-05 | 并发排查 | per-slot 固定状态挤死 expert cache（上游 #7920 同款）；矩阵实测；**定案 4 slot × 512K** |
 | 12-05 | MTP 开/关复测 | spec4 聚合 105.2 > spec2 87.0；**完全关 MTP 起不来**（IQ pack 硬性要求 spec≥2） |
-| 12-05 | llama.cpp-v100 兜底修复 | `fit.cpp` tensor 模式 throw→return 重编；4 卡 131K 稳定（带 MTP） |
-| 12-05 | 6 卡分配定案 | 0/1=27B（8080）、4/5=Qwen4 strata（8081）、2/3 视频预留 |
-| 12-05 | OpenClaw 接入 + 发公开仓 | provider `ac922_8080`/`ac922_8081` 热生效；本仓库上线 |
+| 12-05 | OpenClaw 接入 + 发公开仓 | provider `ac922_8081` 热生效；本仓库上线 |
 | 12-06 | **视觉上线** | strata-vision ppc64le 编译 + Qwen4 mmproj；8081 `images: true`；4 卡视觉验证过（未常驻） |
 | 12-06 | 4 卡 100K 并发测试 | prefill 聚合 **~5,400 tok/s 饱和（C6）**；4×200K **死锁**；100K 为 4 卡并发上限 |
-| 12-06 | 8081 掉线排查 | strata-45 被 stop + ComfyUI 占 GPU4 → 停 ComfyUI 恢复 |
-| 12-06 | 8080 27B Q4 定案 | llama.cpp-v100 定制版（master 版 tensor 模式有 abort bug）；NCCL 必须用 2.21.5 兼容版；64 tok/s |
 | 12-06 | 模型改名 `qwen4-35b` | strata / litellm 8082 / OpenClaw provider 三层同步 |
 | 12-06 | PLE 表核对 | "20G 字典"实为 **11 GB**，已在 NVMe，`--ple-io direct` 无缓冲直读，无需动作 |
-| 12-06 | SC117 abliterated 落地 | Balanced 档（24G 甜点）下载校验 rsync 全过，待评估 |
-| 12-06 | 1Cat-vLLM 路线 B | ppc64le 源码构建（LLVM/PyTorch/Triton 链），与 Strata 线并行 |
 | 12-07 | **NUMA 拓扑优化** | 8081 pin node8：**43.3 → 71.3 tok/s（+65%）**；27B 仅 +2%；反直觉：node0 侧反而慢 32% |
 | 12-07 | node0 内存腾挪 | strata conversation cache 87G + RSS 65G 堆满 node0；drop_caches 后 1/2/3 卡 **140.9 tok/s 反超** |
 | 12-07 | 8081 恢复 4 卡 | 2 卡 4×512K 是最坏档 → 改 [2,3,4,5] 48G 池 + pin node8 → **135.8 tok/s** |
-| 12-07 | AtomicChat 转 Strata | 转换成功（两个关键坑：PLE 必须 `--compat-bf16`、缺 1466 experts 要补全）；跑通且不掉速 |
-| 12-07 | AtomicChat 精度对齐 | full64 pack 被工具链拒绝（路不通）；**拆 PLE 专用分片**（14.08G 单张量，sha256 逐字节校验）→ 与官方同构 |
 | 12-07 | 官方 `.strata` 包测试 | Balanced.strata 的 manifest 段全零 → 引擎 0.1.74.2 zstd 校验死路，**拒载**；Vision.strata 可读；生产回退旧 pack 版 |
 | 12-07 | strata-split 3 卡 | layer split 引擎 3 卡 exit 2（#7767：3 卡要 all-cards split 引擎）；ppc64le 编译 C++17/CMake 未调通，**搁置** |
 | 12-07 | v0.2.28 / 0.1.75.1 解读 | 引擎大修：长 prompt ×1.5–4、**V100 ≥8 token prompt bug 修复**、启动前显存规划（治 OOM 循环） |
@@ -74,17 +66,7 @@
 
 ## 3. 部署主线（12-05）
 
-### 3.1 第一次上线的教训：25.7 tok/s 不是量化的锅
-
-首版用 UD-Q4_K_XL 在 GPU 4+5 上线，decode 只有 25.7 tok/s，一度怀疑量化太重。
-bench 实测钉死真凶：**ComfyUI 占着 GPU4 的 8 GB，把 expert 总驻留从 100% 砍到 40%**
-（4122/10240），miss 全砸到 POWER9 的 CPU 专家池（~0.9 GB/s，154 ms/round）。
-清卡 + 换 Q4_K_M（专家小 15%，显存余量更大）后：**150.1 tok/s 单流，驻留 98%**。
-
-> 铁律：**expert 驻留率是这条路线的命根子**。任何偷显存的进程（渲染、别的模型、
-> per-slot 预分配）都会以"驻留率崩塌"的形式反映成 decode 暴跌，表面症状却像量化/引擎问题。
-
-### 3.2 并发甜点：4 slot × 512K 的由来
+### 3.1 并发甜点：4 slot × 512K 的由来
 
 per-slot 固定状态（KV 页表、QSA indexer 池、MTP draft 状态）按 `--max-context`
 逐 slot 预分配，挤掉 expert cache → 上游 #7920 同款故障。实测矩阵（详见
@@ -96,7 +78,7 @@ BENCHMARKS.md §3）定案 **`--parallel 4` + `--max-context 524288`**：
 - 4×512K 满载：聚合 98.0 tok/s、每流 24.5、驻留 92–98% ✅
 - 单流深度：166K→95.8、350K→80.2 tok/s，驻留始终 ≥95.8% ✅
 
-### 3.3 MTP 复测：本机 spec4 最优，"关 MTP"不成立
+### 3.2 MTP 复测：本机 spec4 最优，"关 MTP"不成立
 
 对照微信文章"4 人以上关 MTP"的结论，本机（Q4_K_M + 512K/slot）复测**相反**：
 
@@ -111,12 +93,6 @@ UD-Q4_K_XL（MTP 930MB 在 XL 上挤 expert cache 更狠）+ 官方 0.2.27 + 32K
 **不能直接搬到本机**。另一个教训：测并发必须把输出跑满（800 tok），128 tok 上限
 会让聚合数字虚高/虚低都可能。
 
-### 3.4 兜底线：llama.cpp-v100
-
-同机并行修了 llama.cpp-v100 路线作为兜底：`fit.cpp` 对 tensor-split 直接 throw
-导致 4 卡死循环 core-dump 400+ 次，patch 成 return（按用户指定 tensor-split 原样
-加载）+ GCC12/sm_70 重编后，4 卡 131K 稳定（带 MTP，draft 接受率 ~54%，
-生成 39 tok/s）。结论：**要 524K 长上下文 + 高速只能靠 strata**（统一池 + expert 驻留），llama.cpp 兜底上限 131K。
 
 ## 4. 视觉上线（12-06）
 
@@ -128,13 +104,13 @@ UD-Q4_K_XL（MTP 930MB 在 XL 上挤 expert cache 更狠）+ 官方 0.2.27 + 32K
   塔）。⚠️ 本地另有一个 927 MB 的 `mmproj-F16.gguf` 是 **27B 的**，混用会出错。
 - config 加 `vision` 段（exe/mmproj/model/gpu:false/threads:16），serve 层自动注入
   `--vision`。8081 `/health` 出 `images: true`，四象限图推理全对。
-- 4 卡视觉（8083 临时实例，GPU 0-3）同样验证通过，但与 27B 抢卡，未常驻。
+- 4 卡视觉（8083 临时实例，GPU 0-3）同样验证通过，但与生产服务抢卡，未常驻。
 - CPU 版编码大图偏慢（224×224 约 3s）；GPU 版（STRATA_VISION_CUDA）在 ppc64le 未验证。
 - 下游同步：OpenClaw provider `input` 加 `image`；litellm 8082 路由同步视觉声明。
 
 ## 5. 并发深测（12-06，4 卡 100K）
 
-临时借 27B 的 GPU 0-3 起 4 卡实例，unique prompt 防 prefix cache 污染：
+临时借 GPU 0-3（生产服务暂停让卡）起 4 卡实例，unique prompt 防 prefix cache 污染：
 
 | 并发 | prefill 聚合 | prefill/路 | 备注 |
 |---|---|---|---|
@@ -204,48 +180,13 @@ CPU 占用 ~2.7%。**numactl 收益 ∝ node CPU 空闲度 × 并发数 × 服�
 1. 查拓扑：`numactl --hardware` + GPU/模型盘 sysfs `numa_node`；
 2. 选 GPU：优先该 node **CPU 最空闲**的卡（不是单纯跟盘同侧）；
 3. pin 服务：ExecStart 前缀 `numactl --cpunodebind=<N> --membind=<N>`；
-4. 多服务错开 node（8081→node8、27B→node0），避免跨 node 抢 CPU；
+4. 多服务错开 node（8081→node8），避免跨 node 抢 CPU；
 5. pin 前后实测对比，确认收益符合"CPU 空闲度 × 并发 × CPU 密集度"预期；
 6. 盯住 conversation cache / RSS 对 node 内存的堆积，必要时调小或定期 drop_caches。
 
-## 7. 模型扩展探索（12-06 ~ 12-07）
+## 7. 上游跟踪与引擎升级（12-07）
 
-### 7.1 AtomicChat AD-Q4_K_M 转 Strata（成功 + 精度对齐完成）
-
-- **转换链**：`qwen4_split_gguf.py` 拆 trunk40（22G）→ `iq_pack.py --compat-bf16`
-  出 pack（20G）→ PLE 指原版。两个关键坑：
-  1. AtomicChat 的 PLE/hc 投影是 Q8_0，strata 要求 BF16，**必须 `--compat-bf16`**，否则引擎拒载；
-  2. 上游只放了 trunk40 权重，**pack 缺 1466 个 experts**，要从 hf-mirror 逐个补全再重跑。
-- **跑通**：8081 出字正常（reasoning + 正文）、视觉 on、512K、MTP + 4 slot；
-  0/1 卡测速 C1 **132.6 tok/s**、C4 聚合 234.5、C8 聚合 244（后 4 道被 prefill 饿死到 30，典型模式）。**转换版不掉速。**
-- **精度对齐**（梁生拍板"要精度"）：
-  - "重转全 64 层 pack"路**不通**——`iq_pack.py` 明确拒绝 merged-tensor 原版文件，
-    工具链上只接受 trunk 视图（旧笔记方案作废，先查证再动手是对的）；
-  - experts 逐层比对**完整无缺**；compat-bf16 与官方 pack 同构；
-  - 唯一结构差异 = PLE 指向全 36G 文件（block_count=41 元数据）而非单张量分片。
-    于是从原版**提取 PLE 专用分片**（`per_layer_token_embd.weight`，14.08G 单张量，
-    sha256 逐字节校验一致），与官方 UD-Q4_K_M 的 00002 分片完全同构 → 精度对齐闭环。
-- 工具坑：gguf_writer 的 `write_tensors_to_file()` 内部已调 `write_ti_data_to_file()`，
-  不能再显式调一次；正确序 = header → kv → tensors → close。
-
-### 7.2 SC117 abliterated 无审版（已就位，待评估）
-
-Heretic 无审文章引发调研，HF 扫到 8 个现成消融版，选 **SC117/Qwen4-35B-A3B-abliterated
-Balanced 档**（4.85 bpw，24G 显卡甜点，与 8081 同 strata 引擎格式）。Dell 下载
-（hf-mirror + aria2c）→ SHA256 全过 → rsync 到 AC922（34.5G，88 MB/s）。
-注意：`.strata` 格式上游自标 prefill 慢的已知问题，UD GGUF 版速度完整。
-红线：不碰 8081 生产，纸面评估后再定。
-
-### 7.3 1Cat-vLLM（并行路线，非 Strata）
-
-梁生看了 1Cat-vLLM 1.6.0 的 V100 文章（NVFP4、1M ctx、单流 305 tok/s），拍板
-在 AC922 上搞。ppc64le 无官方 wheel → 按同机型成功案例从源码构建
-（LLVM/PyTorch 2.10/Triton/CUTLASS 全链，micromamba + GCC12.4 工具链），
-NVFP4 模型 44G 已校验落盘。构建进行中，与 Strata 线互不干扰（8080/8081 红线全程未碰）。
-
-## 8. 上游跟踪与引擎升级（12-07）
-
-### 8.1 v0.2.28 / 引擎 0.1.75.1 解读
+### 7.1 v0.2.28 / 引擎 0.1.75.1 解读
 
 同一 tag 追加编辑 3 次的大修：
 
@@ -258,7 +199,7 @@ NVFP4 模型 44G 已校验落盘。构建进行中，与 Strata 线互不干扰�
   视觉 reader 不预占显存、挂了不拖死引擎。
 - 全局：4090 decode ×1.86 / 16K prompt ×4.24；长 prompt 提速 1.5–4 倍。
 
-### 8.2 rebase 工作量评估：半天到一天
+### 7.2 rebase 工作量评估：半天到一天
 
 - 本地构建树相对 v0.2.27 **只有 9 个文件 / 229 行改动**（docs 翻译 + 中文 UI），
   **engine/ 零补丁** → `git merge origin/main` 冲突面极小。
@@ -267,7 +208,7 @@ NVFP4 模型 44G 已校验落盘。构建进行中，与 Strata 线互不干扰�
 - 主要风险在 ppc64le + gcc-toolset-12 + nvcc 12.4 重编新 kernel 路径（独立
   build 目录，不动生产，旧二进制留回滚）。**待梁生点头执行。**
 
-### 8.3 官方 `.strata` 包卡点：manifest 段全零
+### 7.3 官方 `.strata` 包卡点：manifest 段全零
 
 用官方 `strata-engine/Qwen4-35B-A3B-Strata`（Balanced.strata，SHA256 与官方
 SHA256SUMS 一致）+ 新引擎测试：
@@ -280,7 +221,7 @@ SHA256SUMS 一致）+ 新引擎测试：
 - 处置：8081 生产回退旧 pack 版（不受影响）；待决 = 换支持空 manifest 的新引擎
   （0.2.x 重编）或找上游确认生成端是否漏写。
 
-### 8.4 strata-split 3 卡：搁置
+### 7.4 strata-split 3 卡：搁置
 
 - 认知修正：生产用的 `build-q4lite/strata` 是 **layer split 引擎（2 卡设计）**，
   3 卡 `gpu=[3,4,5]` 直接 exit 2；上游 #7767 明确 3×V100 要用 **all-cards split
@@ -291,45 +232,39 @@ SHA256SUMS 一致）+ 新引擎测试：
   坑比 x86 环境深。**搁置，保持双卡/四卡生产**；后续从 engine/CMakeLists 真实
   变量名和 #7769 入手。
 
-## 9. 性能演进总表（单流 decode，引擎日志口径）
+## 8. 性能演进总表（单流 decode，引擎日志口径）
 
 | 时间 | 配置 | 数字 | 备注 |
 |---|---|---|---|
-| 12-05 | 2 卡 XL + ComfyUI 共卡 | 25.7 tok/s | 驻留 40%，真凶是显存被偷 |
-| 12-05 | 2 卡 Q4_K_M 干净 | **150.1 tok/s** | 驻留 98%，prefill 3,802 |
+| 12-05 | 2 卡 Q4_K_M | **150.1 tok/s** | 驻留 98%，prefill 3,802 |
 | 12-05 | 4 路并发 × 512K（2 卡） | 聚合 98.0（24.5/流） | 定案配置 |
 | 12-07 | 2 卡 + pin node8 | 71.3 tok/s | 无 pin 43.3，+65% |
 | 12-07 | 4 卡 [2,3,4,5] + pin node8 | **135.8 tok/s** | 未 pin 98.7–107.3 |
 | 12-07 | 3 卡 [1,2,3] + pin node0 + drop_caches | **140.9 tok/s** | node 内存富余是开关 |
-| 12-07 | AtomicChat 0/1 卡 | 132.6 tok/s（C1） | 转换版不掉速；C4 聚合 234.5 |
 
 对照官方 3× V100-16GB 报告（decode 101–104、prefill 5.2–5.8K）：本机 2 卡单流
 已超官方 3 卡口径（Q4_K_M 驻留拉满、CPU 池空转）；4 卡并发 prefill 饱和 5.4K
 与官方 prefill 带宽同级。
 
-## 10. 写作时生产快照（2026-12-07 13:15，AC922 实测）
+## 9. 写作时生产快照（2026-12-07 13:15，AC922 实测）
 
 | 端口 | 服务 | GPU | 状态 |
 |---|---|---|---|
 | 8081 | `qwen4-35b`（strata，Q4_K_M，视觉，512K，`--parallel 4`） | 2/3/4/5 | ✅ active |
-| 8083 | `qwen4-35b-atomicchat`（smoke 测试实例） | 0/1 | ✅ active（临时） |
-| 8080 | 27B（llama.cpp-v100） | — | ⏸ 暂停（AtomicChat 测试借卡） |
 
-> 三天里服务分布多次变动（2 卡↔4 卡、27B 让卡/恢复、AtomicChat 上下场），
+> 三天里服务分布多次变动（2 卡↔4 卡），
 > 上表是本文整理时刻的实测快照，不是定案。定案原则见 §6.5 铁律。
 
-## 11. 待办（按优先级）
+## 10. 待办（按优先级）
 
 1. **rebase 到引擎 0.1.75.1**（评估已完成，半天到一天，等批准）——吃到 V100
    prompt bug 修复 + 启动显存规划 + serve loop 稳定性。
-2. **conversation cache 调小**（`--conversation-cache-mib 32768`）+ 27B/8081
-   按 node 彻底错开，摆脱对 drop_caches 的依赖。
-3. **SC117 abliterated 评估**（纸面对比 8081 现配置，红线不碰生产）。
-4. `.strata` 空 manifest：新引擎重编验证 or 上游确认。
-5. strata-split 3 卡编译攻关（NVLink2 红利值得吃）。
-6. 1Cat-vLLM 构建收尾 + 100K 测试（并行线）。
+2. **conversation cache 调小**（`--conversation-cache-mib 32768`）+ 各服务按 node
+   彻底错开，摆脱对 drop_caches 的依赖。
+3. `.strata` 空 manifest：新引擎重编验证 or 上游确认。
+4. strata-split 3 卡编译攻关（NVLink2 红利值得吃）。
 
 ---
 
 *作者: OpenClaw | 2026-12-07 | 协作者: 梁辉书*
-*素材来源：AC922 实测记录 + Obsidian 库 `OpenClaw/决策`、`OpenClaw/排查记录` 12-05~12-07 全部笔记（20 余篇）归整。*
+*素材来源：AC922 实测记录 + Obsidian 库 `OpenClaw/决策`、`OpenClaw/排查记录` 12-05~12-07 相关笔记归整（仅 Strata 线）。*
