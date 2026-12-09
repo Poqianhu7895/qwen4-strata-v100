@@ -81,3 +81,20 @@
 - [ ] 4 路 512K + `--kv-resident` 实测速度（等 12-09 引擎 4 slot 512K 加载完成）
 - [ ] 确认 4 路 512K 是否比 1 slot 448K（260 tok/s）快（4 路并发 × 512K）
 
+
+## 2026-12-09 14:52 最终结论：12-05 路径彻底封死
+
+三个引擎全部验证不行（12-09 不认多卡/`--kv-resident`/`--spec`；175 AVX-512 跑不了；12-05 worktree 极简版不认多卡）：
+
+| 引擎 | exe | 多卡 | 512K + kv-resident | PLE | AVX-512 | 状态 |
+|---|---|---|---|---|---|---|
+| 12-09 | `build-q4lite/strata` | ❌ 单卡 | ❌ 不认 `--kv-resident`/`--spec`/`--kv`/`--max-context` | ❌ 不认 `.strata` PLE（bad magic） | — | 跑不了 |
+| 175 | `build-q4lite-175/strata` | ✅ `--native` 4卡 | ✅ 认 `--kv-resident` | ✅ 认 GGUF PLE | ❌ AC922 无 AVX-512 | 跑不了 |
+| 12-05 worktree | `build-q4lite-1205/strata-q4-lite` | ❌ 极简版 | ❌ 不认 | ✅ 认 `.strata` PLE | — | 跑不了 |
+
+- 12-09 引擎 GPU 2 单卡 + GGUF PLE 加载成功（`max_context: 8192`），但 200K/512K 短文本测试跑不了（context 只有 8192，12-09 引擎不认 `--max-context`/`--kv-resident`）。
+- **12-05 的 4 卡 512K + kv-resident 路径彻底封死（三个引擎全部不认多卡 + `--kv-resident` + 512K 路径）。**
+- 512K 长文任务需找 x86 有 AVX-512 的机器跑 175 引擎，或等 Strata 上游出 AC922（ppc64le）兼容的 q4lite 多卡引擎。
+- 当前 AC922 只能做 8K context 以内单卡推理（12-09 引擎 GPU 2 单卡 + GGUF PLE）。
+
+**梁生拍板"1"（12-05 路径封死，接受不可复现）。**
