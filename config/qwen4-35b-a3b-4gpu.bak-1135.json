@@ -1,0 +1,37 @@
+{
+  "exe": "/root/Strata-q4/build-q4lite/strata",
+  "args": [
+    "--native",
+    "/mnt/hp-ex900/models/qwen4-35b-a3b-trunk40-q4km.gguf",
+    "--ple-gguf",
+    "/mnt/hp-ex900/models/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+    "--expert-profile",
+    "/root/strata-q4-models/expert-profile.bin",
+    "--mtp",
+    "/root/strata-q4-models/mtp-rt",
+    "--spec",
+    "4",
+    "--max-context",
+    "524288",
+    "--kv",
+    "int8",
+    "--kv-resident",
+    "20480",
+    "--vram-reserve-mib",
+    "512"
+  ],
+  "gpu": [
+    2,
+    3,
+    4,
+    5
+  ],
+  "layer_split": "auto",
+  "port": 8081,
+  "model_name": "Qwen4-35B-A3B-Q4_K_M-4gpu",
+  "tokenizer": "/mnt/hp-ex900/models/pack-trunk40-q4km/tokenizer",
+  "env": {
+    "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+    "STRATA_NO_ARENA_THP": "1"
+  }
+}
